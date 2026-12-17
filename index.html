@@ -42,6 +42,13 @@ main{padding:12px 14px;max-width:760px;margin:0 auto}
 .tm small{color:var(--mut);font-size:11.5px}
 .vs{color:var(--mut);font-weight:700;font-size:13px;text-align:center}
 .vs .sc{font-size:20px;color:var(--txt)}
+.chs{padding:2px 14px 12px}
+.ch{display:grid;grid-template-columns:1fr 62px 62px 74px;align-items:center;gap:4px;padding:5px 0;font-size:14px}
+.ch .cb{color:var(--mut);text-align:center}
+.ch .cr{font-weight:800;font-size:16px;text-align:center}
+.ch .cd{font-size:12px;font-weight:700;text-align:right}
+.ch.hd{font-size:10.5px;color:var(--mut);text-transform:uppercase;letter-spacing:.4px;padding-bottom:2px}
+.ch.hd .cr{font-size:10.5px;font-weight:700;color:var(--org2)}
 .impact{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:0 14px 10px}
 .imp small{display:block;font-size:11px;color:var(--mut);margin-bottom:4px}
 .bar{height:6px;border-radius:4px;background:var(--card2);overflow:hidden}
@@ -134,7 +141,7 @@ const SP = {
         tz:"America/New_York", head:"nhl", name:"NHL" }
 };
 const $app = document.getElementById("app");
-const mk = () => ({ teams:{}, players:{}, prev:{}, injuries:[], injByTeam:{}, games:[], ranks:{}, goalies:{}, loaded:false, err:null, upd:null });
+const mk = () => ({ model:null, teams:{}, players:{}, prev:{}, injuries:[], injByTeam:{}, games:[], ranks:{}, goalies:{}, loaded:false, err:null, upd:null });
 const D = { nba:mk(), nhl:mk() };
 const S = { sport:"nba", view:"soir", day:0, teamId:null, filt:"phares" };
 const X = () => D[S.sport];
@@ -350,6 +357,124 @@ function teamImpact(tm){
   else if(pct >= th[2]){ lbl = "Moyen"; col = "var(--yel)"; }
   return {pct, lbl, col};
 }
+
+/* ---------- Modèle de match (mêmes calculs que PronoBasket et PronoHockey) ---------- */
+function phi(x){ const t = 1/(1+0.2316419*Math.abs(x)); const d = 0.3989423*Math.exp(-x*x/2);
+  const q = d*t*(0.3193815+t*(-0.3565638+t*(1.781478+t*(-1.821256+t*1.330274)))); return x > 0 ? 1-q : q; }
+const ym = d => d.getUTCFullYear() + String(d.getUTCMonth()+1).padStart(2,"0");
+async function loadModelData(sp){
+  const d = D[sp.key];
+  if(sp.key==="nba"){
+    // tous les scores de la saison, mois par mois (comme PronoBasket)
+    const now = new Date(); let y = now.getUTCFullYear(); if(now.getUTCMonth()+1 < 10) y--;
+    const mois = []; for(let x = new Date(Date.UTC(y,9,1)); x <= now; x = new Date(Date.UTC(x.getUTCFullYear(), x.getUTCMonth()+1, 1))) mois.push(ym(x));
+    const cur = ym(now), games = [];
+    await Promise.all(mois.map(async mo => {
+      const k = "hr_mo_nba_"+mo, c = ls.get(k);
+      if(c && (mo < cur || Date.now()-c.t < 3*3600e3)){ games.push(...c.g); return; }
+      const j = await getJSON(`${sp.api}/scoreboard?dates=${mo}&limit=1000`);
+      const g = [];
+      for(const e of (j.events||[])){
+        if(e.season && e.season.type === 1) continue;
+        const c0 = e.competitions[0], h = c0.competitors.find(x=>x.homeAway==="home"), a = c0.competitors.find(x=>x.homeAway==="away");
+        if(!h || !a || e.status?.type?.state !== "post") continue;
+        g.push([String(h.team.id), String(a.team.id), +h.score, +a.score]);
+      }
+      ls.set(k,{t:Date.now(), g}); games.push(...g);
+    }));
+    d.model = fitNBA(games.filter(x=>x[2]+x[3] > 40));
+  }else{
+    // classement : buts pour / contre (comme PronoHockey)
+    const st = await getJSON("https://site.api.espn.com/apis/v2/sports/hockey/nhl/standings");
+    const en = []; const walk = n => { if(!n) return; if(n.standings?.entries) en.push(...n.standings.entries); (n.children||[]).forEach(walk); }; walk(st);
+    const eq = {};
+    en.forEach(e => { const v = {}; (e.stats||[]).forEach(x=>v[x.name]=x.value);
+      eq[String(e.team.id)] = {mj:v.gamesPlayed||0, bp:v.pointsFor||0, bc:v.pointsAgainst||0}; });
+    let b = 0, m = 0; Object.values(eq).forEach(e=>{ b += e.bp; m += e.mj; });
+    d.model = {eq, G: m ? b/m : 3.0};
+  }
+}
+function fitNBA(fin){
+  const eq = {}, E = n => eq[n] = eq[n] || {off:0, def:0, n:0};
+  let tot = 0; fin.forEach(x=>{ tot += x[2]+x[3]; E(x[0]).n++; E(x[1]).n++; });
+  const n = fin.length, Lm = n ? tot/(2*n) : 115;
+  let H = n ? fin.reduce((s,x)=>s+x[2]-x[3],0)/n : 2.5; H = (H*n + 2.5*30)/(n+30);
+  const K = 3;
+  for(let it=0; it<12; it++){
+    const so = {}, sd = {};
+    fin.forEach(x=>{ const dd = E(x[0]), ee = E(x[1]);
+      so[x[0]] = (so[x[0]]||0) + x[2] - (Lm + ee.def + H/2); sd[x[0]] = (sd[x[0]]||0) + x[3] - (Lm + ee.off - H/2);
+      so[x[1]] = (so[x[1]]||0) + x[3] - (Lm + dd.def - H/2); sd[x[1]] = (sd[x[1]]||0) + x[2] - (Lm + dd.off + H/2); });
+    Object.keys(eq).forEach(k=>{ eq[k].off = (so[k]||0)/(eq[k].n+K); eq[k].def = (sd[k]||0)/(eq[k].n+K); });
+  }
+  let sm = 0; fin.forEach(x=>{ const dd = eq[x[0]], ee = eq[x[1]]; sm += Math.pow((x[2]-x[3]) - ((Lm+dd.off+ee.def+H/2) - (Lm+ee.off+dd.def-H/2)), 2); });
+  let sigM = n >= 25 ? Math.sqrt(sm/n)*1.15 : 0.11*Lm; sigM = Math.max(sigM, 0.1*Lm);
+  return {eq, Lm, H, sigM, n};
+}
+/* Ce que coûtent les absents d'une équipe.
+   NBA : en points d'écart par match. NHL : buts marqués en moins (att) et buts encaissés en plus (def).
+   Un joueur ne compte qu'à hauteur des matchs qu'il a joués : s'il manque depuis longtemps,
+   les résultats de l'équipe (donc le % « sans absents ») tiennent déjà compte de son absence. */
+function teamGames(tm){
+  const m = X().model; if(!m) return 0;
+  return S.sport==="nba" ? (m.eq[tm]?.n || 0) : (m.eq[tm]?.mj || 0);
+}
+function playerLoss(x){
+  const cur = X().players[x.pid];
+  if(!cur || cur.gp < 1) return {att:0, def:0, share:0, p:cur};
+  const tg = teamGames(x.tm) || cur.gp;
+  const share = Math.min(1, cur.gp / Math.max(tg,1));
+  const w = statusInfo(x.status).w;
+  if(S.sport==="nba"){
+    const v = Math.max(0, (cur.pts + 0.7*cur.ast + 0.4*cur.reb)*0.22 - 1);
+    return {att: v*w*share, def:0, share, p:cur};
+  }
+  if(cur.pos==="G"){
+    if(!goalieStarter(cur)) return {att:0, def:0, share, p:cur};
+    const gs = (X().goalies[cur.tm]||[]).filter(g=>g.id!==cur.id);
+    const sv = v => v > 1 ? v/100 : v;
+    const back = gs.length ? sv(gs[0].sv) : sv(cur.sv) - 0.008;
+    const dg = Math.min(0.6, Math.max(0.05, 29*(sv(cur.sv) - back)));
+    return {att:0, def: dg*w*share, share, p:cur};
+  }
+  const v = 0.35*(cur.g + 0.5*cur.a)/cur.gp + (cur.pos==="D" && cur.toi >= 20 ? 0.06 : 0);
+  return {att: v*w*share, def:0, share, p:cur};
+}
+function teamLoss(tm){
+  let att = 0, def = 0;
+  for(const x of (X().injByTeam[tm]||[])){ const l = playerLoss(x); att += l.att; def += l.def; }
+  return {att, def};
+}
+function matchChances(g){
+  const m = X().model; if(!m) return null;
+  const h = g.home.id, a = g.away.id;
+  const lh = teamLoss(h), la = teamLoss(a);
+  if(S.sport==="nba"){
+    const dd = m.eq[h], ee = m.eq[a]; if(!dd || !ee || dd.n < 2 || ee.n < 2) return null;
+    const mm = (m.Lm+dd.off+ee.def+m.H/2) - (m.Lm+ee.off+dd.def-m.H/2);
+    const base = phi(mm/m.sigM), real = phi((mm - lh.att + la.att)/m.sigM);
+    return {bH:base, bA:1-base, rH:real, rA:1-real, few: Math.min(dd.n, ee.n) < 5};
+  }
+  const G = m.G, K = 10, f = id => { const e = m.eq[id]; if(!e || !e.mj) return {att:1, def:1};
+    const w = e.mj/(e.mj+K); return {att:1 + w*(e.bp/e.mj/G - 1), def:1 + w*(e.bc/e.mj/G - 1)}; };
+  const fH = f(h), fA = f(a);
+  const lD = G*fH.att*fA.def*1.04, lE = G*fA.att*fH.def/1.04;
+  const win = (x, y) => { const poi = (l,k)=>{ let r = Math.exp(-l); for(let i=1;i<=k;i++) r *= l/i; return r; };
+    let dom = 0, nul = 0; for(let i=0;i<=12;i++) for(let k=0;k<=12;k++){ const p = poi(x,i)*poi(y,k); if(i>k) dom += p; else if(i===k) nul += p; }
+    return dom + nul*x/(x+y); };
+  const base = win(lD, lE);
+  const rD = Math.max(1.2, lD - lh.att + la.def), rE = Math.max(1.2, lE - la.att + lh.def);
+  const real = win(rD, rE);
+  return {bH:base, bA:1-base, rH:real, rA:1-real, few:false};
+}
+const pc0 = p => Math.round(p*100) + " %";
+function chanceRow(name, b, r){
+  const dlt = Math.round(r*100) - Math.round(b*100);
+  const col = dlt <= -6 ? "var(--red)" : dlt <= -2 ? "#ff8a4c" : dlt >= 2 ? "var(--grn)" : "var(--mut)";
+  const txt = dlt === 0 ? "=" : (dlt > 0 ? "▲ +" : "▼ −") + Math.abs(dlt) + " %";
+  return `<div class="ch"><span class="cn">${esc(name)}</span><span class="cb">${pc0(b)}</span><span class="cr">${pc0(r)}</span><span class="cd" style="color:${col}">${txt}</span></div>`;
+}
+
 function statLine(p){
   if(!p) return "Pas de stats cette saison";
   if(S.sport==="nba") return `${p.pts} pts · ${p.reb} reb · ${p.ast} pd · ${p.min} min`;
@@ -391,7 +516,6 @@ function vSoir(){
     const live = g.state==="in", done = g.state==="post";
     const top = live ? `<span class="live">● EN DIRECT</span> ${esc(g.detail)}` : done ? `Terminé` : `${frTime(g.date)} (heure de Paris)`;
     const sc = (live||done) ? `<div class="sc">${esc(g.away.score)} - ${esc(g.home.score)}</div>` : "@";
-    const ia = teamImpact(g.away.id), ih = teamImpact(g.home.id);
     const ea = enrich(d.injByTeam[g.away.id]||[]), eh = enrich(d.injByTeam[g.home.id]||[]);
     const nst = ea.filter(x=>x.tier.k==="star").length + eh.filter(x=>x.tier.k==="star").length;
     const block = (side, list) => {
@@ -405,10 +529,9 @@ function vSoir(){
         <div class="vs">${sc}</div>
         <div class="tm" onclick="openTeam('${g.home.id}')"><img src="${esc(g.home.logo)}" alt=""><b>${esc(g.home.name)}</b><small>${esc(g.home.rec)} · domicile</small></div>
       </div>
-      <div class="impact">
-        <div class="imp"><small>Impact des absences</small><div class="bar"><i style="width:${Math.max(4,ia.pct*100)}%;background:${ia.col}"></i></div><em style="color:${ia.col}">${ia.lbl}</em></div>
-        <div class="imp" style="text-align:right"><small>Impact des absences</small><div class="bar" style="transform:scaleX(-1)"><i style="width:${Math.max(4,ih.pct*100)}%;background:${ih.col}"></i></div><em style="color:${ih.col}">${ih.lbl}</em></div>
-      </div>
+      ${(()=>{ const c = matchChances(g); if(!c) return `<div class="chs"><div class="info" style="padding:0">${X().model ? "Pas assez de matchs joués pour calculer les chances." : "Calcul des chances…"}</div></div>`;
+        return `<div class="chs"><div class="ch hd"><span class="cn">Chances de gagner${S.sport==="nhl"?" (prolong. incluse)":""}</span><span class="cb">Sans absents</span><span class="cr">Réelles</span><span class="cd"></span></div>
+        ${chanceRow(g.away.name, c.bA, c.rA)}${chanceRow(g.home.name, c.bH, c.rH)}${c.few?'<div class="info" style="padding:4px 0 0">⚠ Peu de matchs joués : chances moins fiables.</div>':""}</div>`; })()}
       ${block(g.away, ea)}${block(g.home, eh)}
     </div>`;
   }
@@ -457,7 +580,8 @@ function vTeam(id){
   const inj = enrich(d.injByTeam[id]||[]);
   return `<button class="back" onclick="S.teamId=null;render()">‹ Toutes les équipes</button>
     <div class="card"><div class="thead"><img src="${esc(t.logo)}" alt=""><div><h2>${esc(t.name)}</h2>
-      <small>Impact des absences : <b style="color:${imp.col}">${imp.lbl}</b></small></div></div></div>
+      <small>${(()=>{ const l = teamLoss(id); if(S.sport==="nba") return l.att >= 0.5 ? `Absents : environ <b style="color:var(--red)">−${l.att.toFixed(1).replace(".",",")} points</b> d'écart par match` : "Absents : impact quasi nul sur l'écart";
+        const t = l.att + l.def; return t >= 0.05 ? `Absents : environ <b style="color:var(--red)">−${t.toFixed(2).replace(".",",")} but</b> d'écart par match` : "Absents : impact quasi nul"; })()}</small></div></div></div>
     <div class="sec">⭐ Joueurs phares</div><div class="card">${stars.length?stars.map(row).join(""):'<div class="none" style="color:var(--mut)">Pas de star nette : effectif équilibré.</div>'}</div>
     ${gs.length?`<div class="sec">🥅 Gardiens</div><div class="card">${gs.map(row).join("")}</div>`:""}
     <div class="sec">🚑 Absents / incertains</div><div class="card">${inj.length?inj.map(x=>plRow(x,false)).join(""):'<div class="none">✓ Aucun absent signalé</div>'}</div>
@@ -486,11 +610,13 @@ function vAide(){
     <span class="st s-p">PROBABLE</span> : devrait jouer.<br>
     <span class="new">NOUVEAU</span> : info de moins de 3 jours. C'est là que les cotes peuvent encore bouger.
   </div>
-  <div class="sec">Impact des absences</div>
-  <div class="legend">La barre compare le poids des absents au poids des meilleurs joueurs de l'équipe (NBA : points, rebonds, passes ; NHL : points par match, temps de glace, et le gardien n°1). Un incertain compte pour moitié.<br><br>
-  💡 Un joueur absent depuis des semaines est déjà intégré par les bookmakers. Les absences <b>nouvelles</b> ou les <b>incertains</b> d'une star sont plus intéressants. En NHL, le nom du gardien titulaire n'est souvent connu que le jour du match. Les matchs ont lieu la nuit (heure de Paris) : regarde vers 22-23 h.</div>
+  <div class="sec">Chances de gagner</div>
+  <div class="legend"><b>Sans absents</b> : le même calcul que PronoBasket (NBA) et PronoHockey (NHL), à partir des résultats de la saison. Ce % ne tient pas compte des blessés du soir.<br><br>
+  <b>Réelles</b> : on retire ce que valent les absents. En NBA, chaque joueur vaut un certain nombre de points d'écart (selon ses points, passes et rebonds). En NHL, on retire ses buts et passes, et si le gardien n°1 manque, on ajoute les buts que son remplaçant encaisse en plus.<br><br>
+  Un incertain compte pour moitié. Un joueur absent depuis longtemps compte peu : les résultats de l'équipe sans lui sont déjà dans le % « sans absents ».<br><br>
+  💡 Compare le % réel à la cote du bookmaker : la cote juste vaut 100 ÷ %. Si la cote proposée est nettement plus haute, le pari a de la valeur. Les statuts changent jusqu'à 30 min avant le match : regarde vers 22-23 h.</div>
   <div class="sec">Sources</div>
-  <div class="legend">Blessures, matchs et statistiques : données publiques ESPN, mises à jour à chaque actualisation.</div>` + foot();
+  <div class="legend">Blessures, matchs, classements et statistiques : données publiques ESPN, mises à jour à chaque actualisation.</div>` + foot();
 }
 const foot = () => `<div class="foot">Jouer comporte des risques : endettement, isolement, dépendance. Pour être aidé, appelez le 09 74 75 13 13 (appel non surtaxé).</div>`;
 
@@ -531,7 +657,8 @@ async function boot(force){
   await Promise.all([
     loadInjuries(sp).catch(()=>errs.push("blessures")),
     loadGames(sp, S.day).catch(()=>errs.push("matchs")),
-    loadStatsFor(sp, null).then(r=>d.players=r).catch(()=>errs.push("stats"))
+    loadStatsFor(sp, null).then(r=>d.players=r).catch(()=>errs.push("stats")),
+    loadModelData(sp).catch(()=>errs.push("calcul des chances"))
   ]);
   d.err = errs.length ? "Certaines données n'ont pas pu être chargées (" + errs.join(", ") + "). Vérifie ta connexion puis actualise." : null;
   d.loaded = true;
