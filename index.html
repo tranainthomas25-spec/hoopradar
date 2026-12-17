@@ -669,7 +669,7 @@ async function boot(force){
   loadStatsFor(sp, yr).then(r=>{ d.prev = r; if(S.sport===key){ buildRanks(); render(); } }).catch(()=>{});
 }
 document.getElementById("btnRef").onclick = () => { X().loaded = false; boot(true); };
-S.sport = ls.get("hr_sport") === "nhl" ? "nhl" : "nba";
+const qs = new URLSearchParams(location.search).get("sport"); S.sport = (qs || ls.get("hr_sport")) === "nhl" ? "nhl" : "nba";
 boot(false);
 if("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(()=>{});
 </script>
