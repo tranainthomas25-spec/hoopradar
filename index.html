@@ -181,23 +181,19 @@ function statusInfo(s){
 }
 
 /* ---------- données ---------- */
-async function loadTeams(sp){
-  const c = ls.get("hr_teams_"+sp.key);
-  if(c && Date.now()-c.t < 7*864e5){ D[sp.key].teams = c.d; return; }
-  const j = await getJSON(sp.api + "/teams");
-  const out = {};
-  for(const w of j.sports[0].leagues[0].teams){
-    const t = w.team;
-    out[t.id] = {id:t.id, ab:t.abbreviation, name:t.displayName, short:t.shortDisplayName || t.name,
-      logo:(t.logos?.[0]?.href) || `https://a.espncdn.com/i/teamlogos/${sp.head}/500/${t.abbreviation.toLowerCase()}.png`};
-  }
-  D[sp.key].teams = out; ls.set("hr_teams_"+sp.key,{t:Date.now(), d:out});
+function addTeam(sp, out, at){
+  const id = String(at.teamId||""); if(!id || out[id]) return;
+  const t = (at.teams||[]).find(x=>String(x.id)===id) || {};
+  const ab = t.abbreviation || at.teamShortName || "";
+  out[id] = {id, ab, name:t.displayName || at.teamName || ab, short:t.shortDisplayName || t.name || at.teamName || ab,
+    logo:(t.logos?.[0]?.href) || (at.teamLogos?.[0]?.href) || `https://a.espncdn.com/i/teamlogos/${sp.head}/500/${ab.toLowerCase()}.png`};
 }
-function parseStats(sp, j, dict){
+function parseStats(sp, j, dict, teams){
   const cats = {};
   for(const c of (j.categories||[])) cats[c.name] = c.names;
   for(const a of (j.athletes||[])){
     const at = a.athlete, v = {};
+    if(teams) addTeam(sp, teams, at);
     for(const c of (a.categories||[])){
       (cats[c.name] || []).forEach((n,i)=>{ if(!(n in v)) v[n] = c.values?.[i]; });
     }
@@ -218,16 +214,17 @@ async function loadStatsFor(sp, season){
   const key = `hr_st_${sp.key}_${season||"cur"}`;
   const ttl = season ? 7*864e5 : 10*3600e3;
   const c = ls.get(key);
-  if(c && Date.now()-c.t < ttl) return c.d;
-  const dict = {};
+  if(c && c.tm && Date.now()-c.t < ttl){ if(!season) D[sp.key].teams = c.tm; return c.d; }
+  const dict = {}, teams = {};
   let page = 1, pages = 1;
   do{
     const u = `${sp.stats}?region=us&lang=en&contentorigin=espn&isqualified=false&limit=250&page=${page}&sort=${sp.sort}${season?`&season=${season}&seasontype=2`:""}`;
     const j = await getJSON(u);
-    parseStats(sp, j, dict);
+    parseStats(sp, j, dict, teams);
     pages = j.pagination?.pages || 1; page++;
   }while(page <= pages && page <= 6);
-  ls.set(key,{t:Date.now(), d:dict});
+  ls.set(key,{t:Date.now(), d:dict, tm:teams});
+  if(!season) D[sp.key].teams = teams;
   return dict;
 }
 async function loadInjuries(sp){
@@ -532,7 +529,6 @@ async function boot(force){
   if(!d.loaded) render();
   const errs = [];
   await Promise.all([
-    loadTeams(sp).catch(()=>errs.push("équipes")),
     loadInjuries(sp).catch(()=>errs.push("blessures")),
     loadGames(sp, S.day).catch(()=>errs.push("matchs")),
     loadStatsFor(sp, null).then(r=>d.players=r).catch(()=>errs.push("stats"))
