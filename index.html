@@ -533,6 +533,7 @@ function vSoir(){
         return `<div class="chs"><div class="ch hd"><span class="cn">Chances de gagner${S.sport==="nhl"?" (prolong. incluse)":""}</span><span class="cb">Sans absents</span><span class="cr">Réelles</span><span class="cd"></span></div>
         ${chanceRow(g.away.name, c.bA, c.rA)}${chanceRow(g.home.name, c.bH, c.rH)}${c.few?'<div class="info" style="padding:4px 0 0">⚠ Peu de matchs joués : chances moins fiables.</div>':""}</div>`; })()}
       ${block(g.away, ea)}${block(g.home, eh)}
+      <a class="more" style="text-align:center;text-decoration:none" href="../statexpert/?sport=${S.sport}&match=${g.id}">📊 Stats des joueurs dans La Stat de l'Expert ›</a>
     </div>`;
   }
   return h + foot();
